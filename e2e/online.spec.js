@@ -84,3 +84,53 @@ test('online: 3 phones create, join by code and link, play a full round', async 
 
   await Promise.all(ctxs.map((c) => c.close()));
 });
+
+test('online: lobby kick sticks, leaving offline fails loudly, offline taps are sent on reconnect', async ({ browser }) => {
+  const ctxs = await Promise.all([0, 1, 2, 3].map(() => browser.newContext()));
+  const [host, bob, carol, dan] = await Promise.all(ctxs.map((c) => c.newPage()));
+  for (const p of [host, bob, carol, dan]) p.on('dialog', (d) => d.accept());
+
+  await host.goto('/online');
+  await host.getByLabel('Your name').fill('Alice');
+  await host.getByRole('button', { name: /Create a room/ }).click();
+  await expect(host).toHaveURL(/\/room\/[A-Z]{4}$/);
+  const code = host.url().split('/').pop();
+  for (const [p, name] of [[bob, 'Bob'], [carol, 'Carol'], [dan, 'Dan']]) {
+    await p.goto(`/room/${code}`);
+    await p.getByLabel('Your name').fill(name);
+    await p.getByRole('button', { name: /Join game/ }).click();
+    await expect(host.locator('.player-row', { hasText: name })).toBeVisible();
+  }
+
+  // Removed from the lobby: told so, and a reload doesn't get them back in.
+  await host.getByRole('button', { name: 'Remove Carol' }).click();
+  await expect(carol.getByText('You were removed')).toBeVisible();
+  await expect(host.locator('.player-row', { hasText: 'Carol' })).toHaveCount(0);
+  await carol.reload();
+  await expect(carol.getByText('You were removed')).toBeVisible();
+  await expect(host.locator('.player-row', { hasText: 'Carol' })).toHaveCount(0);
+
+  // Leaving with no connection says so and keeps the seat (rather than forgetting the room).
+  await ctxs[1].setOffline(true);
+  await bob.getByRole('button', { name: 'Leave room' }).click();
+  await expect(bob.getByText(/Couldn't leave/)).toBeVisible();
+  await expect(bob).toHaveURL(new RegExp(`/room/${code}$`));
+  await ctxs[1].setOffline(false);
+  await expect(host.locator('.player-row', { hasText: 'Bob' })).toBeVisible();
+
+  // A tap made while offline is sent once the connection is back.
+  await ctxs[0].setOffline(true);
+  await expect(host.locator('.conn-banner')).toBeVisible({ timeout: 30_000 });
+  await host.getByRole('radio', { name: 'Off' }).click();
+  await ctxs[0].setOffline(false);
+  await expect(host.locator('.conn-banner')).toHaveCount(0, { timeout: 30_000 });
+  await expect(dan.getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true');
+
+  // Back online, leaving works and the others see it.
+  await expect(bob.locator('.conn-banner')).toHaveCount(0, { timeout: 30_000 });
+  await bob.getByRole('button', { name: 'Leave room' }).click();
+  await expect(bob).toHaveURL(/\/online$/);
+  await expect(host.locator('.player-row', { hasText: 'Bob' })).toHaveCount(0);
+
+  await Promise.all(ctxs.map((c) => c.close()));
+});

@@ -39,6 +39,9 @@ function player(code, name, tok = token()) {
     });
     ws.once('error', reject);
   });
+  // Keep-alive like the real client; a silent socket counts as offline after a while.
+  const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), 15_000);
+  ws.once('close', () => clearInterval(ping));
   p.send = (type, data = {}) => ws.send(JSON.stringify({ type, ...data }));
   /** Resolve with the first message (past or future) matching pred. */
   p.wait = (pred, label = 'message', ms = 5000) =>
@@ -168,6 +171,19 @@ async function main() {
     await alice.until((s) => s.players.find((p) => p.id === id)?.connected === true, 'bob online');
   });
 
+  await step('rejoining under a changed name keeps the seat and updates the name', async () => {
+    const id = bob.state.you;
+    const tab = player(code, 'Robert', bob.token);
+    await tab.until((s) => s.you === id, 'second tab seated');
+    await alice.until((s) => s.players.find((p) => p.id === id)?.name === 'Robert', 'renamed');
+    assert.equal(alice.state.players.length, 3, 'no extra seat');
+    const clash = player(code, 'Carol', bob.token); // someone else has that name: keep the old one
+    await clash.until((s) => s.you === id, 'third tab seated');
+    assert.equal(clash.state.players.find((p) => p.id === id).name, 'Robert');
+    tab.close();
+    clash.close();
+  });
+
   await step('voting: self-vote rejected; unanimous accusation → guess → correct guess scores 1', async () => {
     alice.send('startVoting');
     await Promise.all([alice, bob, carol].map((p) => p.until((s) => s.phase === 'voting', 'voting')));
@@ -182,6 +198,19 @@ async function main() {
     for (const p of [alice, bob, carol]) assert.equal(p.state.round.chameleonId, chamId);
     assert.equal(chameleon.state.round.card.chameleon, true);
     assert.equal(chameleon.state.round.secret, null, 'chameleon must not get the secret before guessing');
+    // Nothing the chameleon was ever sent this round gives away the square or the word's position.
+    for (const m of chameleon.msgs.filter((x) => x.type === 'state' && x.round && x.phase !== 'results')) {
+      assert.ok(!/"(row|col|secret)":\s*[^n]/.test(JSON.stringify(m)), 'no secret in any chameleon message');
+    }
+    // ...and nobody was told who the chameleon is before they were caught.
+    for (const p of [alice, bob, carol]) {
+      for (const m of p.msgs.filter((x) => x.type === 'state' && (x.phase === 'clues' || x.phase === 'voting'))) {
+        assert.equal(m.round.chameleonId, null);
+        assert.equal(m.round.tally, null);
+      }
+    }
+    alice.send('start');
+    await alice.wait((m) => m.type === 'error' && /right now/.test(m.message), 'start refused mid-round');
     others[0].send('guess', { row: 0, col: 0 });
     await others[0].wait((m) => m.type === 'error' && /Chameleon/.test(m.message), 'non-chameleon guess rejected');
     chameleon.send('guess', { row: secret.row, col: secret.col });
@@ -192,15 +221,18 @@ async function main() {
     assert.equal(Object.keys(done.round.votes).length, 3);
   });
 
+  let eve;
   await step('late joiner allowed between rounds, sits out nothing', async () => {
     dave = player(code, 'Dave');
     await alice.until((s) => s.players.length === 4, 'dave joined');
     assert.equal(dave.state.round.card, null, 'not dealt into the finished round');
+    eve = player(code, 'Eve');
+    await alice.until((s) => s.players.length === 5, 'eve joined');
   });
 
   await step('next round: tie means the chameleon escapes (+2)', async () => {
     alice.send('start');
-    const all = [alice, bob, carol, dave];
+    const all = [alice, bob, carol, dave, eve];
     await Promise.all(all.map((p) => p.until((s) => s.phase === 'clues' && s.round.no === 2, 'round 2')));
     const cham = all.find((p) => p.state.round.card.chameleon);
     const before = alice.state.players.find((p) => p.id === cham.state.you).score;
@@ -212,22 +244,57 @@ async function main() {
     all[1].send('vote', { targetId: ids[0] });
     all[2].send('vote', { targetId: ids[0] });
     all[3].send('vote', { targetId: ids[1] });
+    all[4].send('vote', { targetId: ids[2] });
     const res = await alice.until((s) => s.phase === 'results', 'results 2');
     assert.equal(res.round.tally.tie, true);
     assert.equal(res.round.result.outcome, 'escaped');
     assert.equal(res.players.find((p) => p.id === cham.state.you).score, before + 2);
   });
 
-  await step('host drops → others can drive; kick works', async () => {
+  await step('leaving on the results screen (over HTTP) leaves the results intact for the others', async () => {
+    const eveId = eve.state.you;
+    const before = bob.state.round;
+    const res = await fetch(`${BASE}/api/rooms/${code}/leave`, { method: 'POST', body: JSON.stringify({ token: eve.token }) });
+    assert.deepEqual(await res.json(), { ok: true });
+    await eve.wait((m) => m.type === 'left', 'left over the socket too');
+    const s = await bob.until((st) => st.players.length === 4, 'eve gone');
+    assert.equal(s.phase, 'results');
+    assert.deepEqual(s.round.result, before.result);
+    assert.deepEqual(s.round.secret, before.secret);
+    assert.equal(s.round.chameleonId, before.chameleonId);
+    assert.equal(s.round.names[eveId], 'Eve', 'results can still name who left');
+    assert.ok(s.players.some((p) => p.id === s.hostId), 'host is someone in the room');
+    // Leaving again is harmless, and the old seat cannot be walked back into.
+    const again = await fetch(`${BASE}/api/rooms/${code}/leave`, { method: 'POST', body: JSON.stringify({ token: eve.token }) });
+    assert.equal(again.status, 200);
+    const ghost = player(code, 'Eve', eve.token);
+    await ghost.wait((m) => m.type === 'left', 'told they left');
+    assert.equal(bob.state.players.length, 4);
+  });
+
+  await step('host drops → grace period, then others can drive; lobby kick sticks; silent sockets are pruned', async () => {
+    const lurker = new WebSocket(`${WS_BASE}/api/rooms/${code}/ws`); // never says hello
+    const lurkerClosed = new Promise((resolve) => lurker.once('close', (c) => resolve(c)));
     alice.close();
-    await bob.until((s) => s.players.find((p) => p.id === s.hostId)?.connected === false, 'host offline');
+    const off = await bob.until((s) => s.players.find((p) => p.id === s.hostId)?.connected === false, 'host offline');
+    assert.ok(off.players.find((p) => p.id === off.hostId).offlineAt > Date.now() - 10_000, 'offlineAt is sent');
+    bob.send('kick', { playerId: dave.state.you });
+    await bob.wait((m) => m.type === 'error' && /minute/.test(m.message), 'takeover refused during the grace period');
+    assert.equal(bob.state.players.length, 4);
+    await new Promise((r) => setTimeout(r, 61_000));
     bob.send('kick', { playerId: dave.state.you });
     const kicked = await dave.wait((m) => m.type === 'kicked', 'kicked');
-    assert.ok(kicked);
-    await bob.until((s) => s.players.length === 3, 'dave removed');
+    assert.equal(kicked.banned, true, 'removed between rounds = not welcome back');
+    const s = await bob.until((st) => st.players.length === 3, 'dave removed');
+    assert.equal(s.phase, 'results', 'a kick does not wipe the results');
+    const back = player(code, 'Dave', dave.token);
+    const refused = await back.wait((m) => m.type === 'kicked', 'kicked again on return');
+    assert.equal(refused.banned, true);
+    assert.equal(bob.state.players.length, 3);
     alice = player(code, 'Alice', alice.token);
-    await alice.until((s) => s.players.find((p) => p.id === s.you)?.connected, 'alice back');
+    await alice.until((st) => st.players.find((p) => p.id === st.you)?.connected, 'alice back');
     assert.equal(alice.state.hostId, alice.state.you, 'host seat kept across reconnect');
+    assert.equal(await lurkerClosed, 4001, 'socket that never said hello was closed');
   });
 
   await step('vote timer fires via Durable Object alarm', async () => {
@@ -254,6 +321,20 @@ async function main() {
     assert.equal(s.players.length, 2);
     await stay[0].wait((m) => m.type === 'notice' && /cancelled/.test(m.message), 'cancel notice');
     assert.ok(s.players.some((p) => p.id === s.hostId), 'room still has a host');
+    assert.ok(!s.players.some((p) => p.id === cham.state.you), 'the leaver is gone');
+    // Wrong-phase actions are refused, and numbered actions are acknowledged either way.
+    const host = stay.find((p) => p.state.you === s.hostId);
+    const refusals = () => host.msgs.filter((m) => m.type === 'error' && /right now/.test(m.message)).length;
+    const before = refusals();
+    host.send('toLobby', { n: 7 });
+    await host.wait((m) => m.type === 'ack' && m.n === 7, 'ack 7');
+    host.send('vote', { targetId: stay.find((p) => p !== host).state.you, n: 8 });
+    await host.wait((m) => m.type === 'ack' && m.n === 8, 'ack 8');
+    host.send('settings', { settings: { voteSeconds: 0 }, n: 9 });
+    await host.wait((m) => m.type === 'ack' && m.n === 9, 'ack 9');
+    assert.equal(refusals(), before + 2, 'toLobby and vote refused in the lobby');
+    assert.equal(host.state.phase, 'lobby');
+    assert.equal(host.state.settings.voteSeconds, 0, 'valid action applied');
   });
 
   await step('last player leaving deletes the room', async () => {

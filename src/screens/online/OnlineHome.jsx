@@ -41,11 +41,14 @@ export default function OnlineHome() {
       const info = await roomInfo(code);
       if (!info.exists) throw new Error(`There's no room ${code}. Check the code.`);
       // Already have a seat in this room (e.g. joined before on this phone)? Just go back in.
-      if (!getSession(code)) {
+      const existing = getSession(code);
+      if (!existing) {
         if (!info.joinable) {
           throw new Error(info.players >= 8 ? 'That room is full.' : 'That room is mid-round. Try again when the round ends.');
         }
         saveSession(code, { token: newToken(), name: cleaned });
+      } else if (existing.name !== cleaned) {
+        saveSession(code, { ...existing, name: cleaned }); // same seat, new name
       }
       navigate(`/room/${code}`);
     } catch (err) {

@@ -14,6 +14,7 @@ const roomStub = (env, code) => env.ROOMS.get(env.ROOMS.idFromName(code));
  * API surface (everything else is the static SPA, served by Workers Assets):
  *   POST /api/rooms              { token, name } -> { code }   create a room, seating the host
  *   GET  /api/rooms/:code                         -> { exists, phase, players, joinable }
+ *   POST /api/rooms/:code/leave  { token } -> { ok }           leave without a working socket
  *   GET  /api/rooms/:code/ws     WebSocket upgrade -> GameRoom Durable Object
  */
 export default {
@@ -47,6 +48,17 @@ export default {
 
     if (parts.length === 3 && request.method === 'GET') {
       return json(await roomStub(env, code).info());
+    }
+
+    if (parts.length === 4 && parts[3] === 'leave' && request.method === 'POST') {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: 'Invalid JSON' }, 400);
+      }
+      if (typeof body?.token !== 'string') return json({ error: 'Bad session token.' }, 400);
+      return json(await roomStub(env, code).leave(body.token));
     }
 
     if (parts.length === 4 && parts[3] === 'ws') {

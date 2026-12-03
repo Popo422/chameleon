@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'react-hot-toast';
 import { LogIn } from 'lucide-react';
-import { NAME_MAX, cleanName, isRoomCode, normalizeRoomCode } from '../../../shared/game.js';
-import { roomInfo } from '../../lib/api';
-import { clearSession, getLastName, getSession, newToken, saveSession } from '../../lib/session';
+import { NAME_MAX, OFFLINE_GRACE_MS, cleanName, isRoomCode, normalizeRoomCode } from '../../../shared/game.js';
+import { leaveRoom, roomInfo } from '../../lib/api';
+import { clearSession, forgetLastRoom, getLastName, getSession, newToken, saveSession } from '../../lib/session';
 import { useRoomSocket } from '../../lib/useRoomSocket';
 import { setMusicWanted, sfx } from '../../lib/audio';
 import { CenterMessage, Screen, Spinner, TopBar } from '../../components/ui';
@@ -63,6 +64,18 @@ export default function Room() {
 function ConnectedRoom({ code, session, onJoinRejected }) {
   const navigate = useNavigate();
   const { state, status, ended, send, clockOffset } = useRoomSocket(code, session);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Someone who drops gets a grace period before others may act for them.
+  // Re-render when the next one runs out (the server sends no push for that).
+  useEffect(() => {
+    const ends = (state?.players ?? [])
+      .filter((p) => !p.connected)
+      .map((p) => (p.offlineAt ?? 0) + OFFLINE_GRACE_MS - clockOffset);
+    if (ends.length === 0) return undefined;
+    const timers = ends.map((at) => setTimeout(() => setNow(Date.now()), Math.max(0, at - Date.now()) + 50));
+    return () => timers.forEach(clearTimeout);
+  }, [state, clockOffset]);
 
   useEffect(() => {
     setMusicWanted(true);
@@ -75,8 +88,10 @@ function ConnectedRoom({ code, session, onJoinRejected }) {
     else if (ended.type === 'left') {
       clearSession(code);
       navigate('/online', { replace: true });
+    } else if (ended.type === 'kicked' && ended.banned) {
+      forgetLastRoom(code); // keep the token: removed from the lobby means removed for good
     } else {
-      clearSession(code); // kicked, or the room is gone
+      clearSession(code); // removed mid-round, or the room is gone
     }
   }, [ended, code, navigate, onJoinRejected]);
 
@@ -98,23 +113,29 @@ function ConnectedRoom({ code, session, onJoinRejected }) {
 
   const me = state.players.find((p) => p.id === state.you);
   const host = state.players.find((p) => p.id === state.hostId);
+  const isAway = (p) => !p.connected && now + clockOffset >= (p.offlineAt ?? 0) + OFFLINE_GRACE_MS;
   const ctx = {
     state,
     send,
     me,
     host,
     isHost: state.you === state.hostId,
-    // If the host drops, anyone can drive so the room never gets stuck.
-    canControl: state.you === state.hostId || !host?.connected,
+    // If the host stays gone past the grace period, anyone can drive so the room never gets stuck.
+    canControl: state.you === state.hostId || !host || isAway(host),
+    isAway,
     clockOffset,
-    leave: () => {
-      if (window.confirm('Leave this room?')) {
-        sfx.click();
-        if (!send('leave')) {
-          clearSession(code);
-          navigate('/online', { replace: true });
-        }
+    leave: async () => {
+      if (!window.confirm('Leave this room?')) return;
+      sfx.click();
+      // Over HTTP, so it works with a dead socket and fails loudly when offline.
+      try {
+        await leaveRoom(code, session.token);
+      } catch {
+        toast.error("Couldn't leave: no connection to the game server. Try again in a moment.");
+        return;
       }
+      clearSession(code);
+      navigate('/online', { replace: true });
     },
   };
 

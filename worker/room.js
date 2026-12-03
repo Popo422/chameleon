@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   MIN_PLAYERS,
   MAX_PLAYERS,
+  OFFLINE_GRACE_MS,
   DEFAULT_SETTINGS,
   cleanName,
   dealRound,
@@ -14,8 +15,18 @@ import {
   tallyVotes,
 } from '../shared/game.js';
 
-// A room with no messages for this long (and nobody connected) is deleted.
-const IDLE_TTL_MS = 6 * 60 * 60 * 1000;
+// Rooms clean themselves up (see alarm()):
+const EMPTY_LOBBY_MS = 15 * 60 * 1000; // nobody connected, sitting in the lobby
+const EMPTY_GAME_MS = 60 * 60 * 1000; // nobody connected mid-game: time for people to come back
+const IDLE_TTL_MS = 6 * 60 * 60 * 1000; // nothing has happened for this long, connected or not
+// Clients ping every 15 s (auto-answered without waking the object). A socket silent
+// for this long counts as offline even if the network hasn't noticed it died. Generous
+// enough for background tabs, whose timers browsers throttle to about one a minute.
+const STALE_MS = 75 * 1000;
+// A socket has this long to say hello before it may be closed to make room.
+const HELLO_MS = 10 * 1000;
+const MAX_SOCKETS = MAX_PLAYERS * 3 + 8;
+const MAX_GONE = 40; // remembered tokens of players who left or were removed
 const MAX_MESSAGE_BYTES = 4096;
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const IN_ROUND = new Set(['clues', 'voting', 'guess']);
@@ -65,6 +76,7 @@ export class GameRoom extends DurableObject {
       code,
       createdAt: now,
       lastActive: now,
+      emptySince: now, // until the host's socket says hello
       hostId: host.id,
       phase: 'lobby',
       settings: { ...DEFAULT_SETTINGS },
@@ -87,6 +99,16 @@ export class GameRoom extends DurableObject {
     };
   }
 
+  /** Leave over HTTP, for a client whose socket is down. Idempotent. */
+  async leave(token) {
+    const me = this.room?.players.find((p) => p.token === token);
+    if (!me) return { ok: true };
+    this.room.lastActive = Date.now();
+    this.removePlayer(me.id, 'left');
+    await this.commit();
+    return { ok: true };
+  }
+
   // ---------------------------------------------------------- WebSocket ----
 
   async fetch(request) {
@@ -101,8 +123,12 @@ export class GameRoom extends DurableObject {
       server.close(4404, 'not found');
       return new Response(null, { status: 101, webSocket: client });
     }
+    // Dead or anonymous sockets must not pile up or crowd out real players.
+    this.prune();
+    const open = this.ctx.getWebSockets().filter((ws) => ws.readyState === 1 /* OPEN */).length;
+    if (open >= MAX_SOCKETS) return new Response('Room is busy', { status: 503 });
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ playerId: null });
+    server.serializeAttachment({ playerId: null, at: Date.now() });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -121,6 +147,7 @@ export class GameRoom extends DurableObject {
       ws.close(4404, 'not found');
       return;
     }
+    if (this.settle()) await this.persist();
 
     try {
       if (msg.type === 'hello') {
@@ -138,6 +165,9 @@ export class GameRoom extends DurableObject {
         send(ws, { type: 'error', message: 'Something went wrong.' });
       }
     }
+    // Tell the sender its numbered action was dealt with (applied or refused),
+    // so it knows not to resend it after a reconnect.
+    if (msg.type !== 'hello' && Number.isInteger(msg.n)) send(ws, { type: 'ack', n: msg.n });
   }
 
   async webSocketClose(ws, code, reason) {
@@ -155,42 +185,82 @@ export class GameRoom extends DurableObject {
 
   async afterDisconnect(ws) {
     if (!this.room) return;
+    const now = Date.now();
+    const connected = this.connectedIds(ws);
+    const me = this.player(ws.deserializeAttachment()?.playerId);
+    let dirty = false;
+    if (me && !connected.has(me.id)) {
+      me.offlineAt = now; // starts the grace period before others may act for them
+      dirty = true;
+    }
+    if (connected.size === 0 && this.room.emptySince == null) {
+      this.room.emptySince = now; // starts the empty-room cleanup clock
+      dirty = true;
+    }
+    if (dirty) await this.persist();
     this.broadcast(ws); // others see this player go offline
     await this.scheduleAlarm();
   }
 
   // ------------------------------------------------------------- Alarms ----
 
-  // One alarm drives both the voting deadline and idle cleanup. To stay light
-  // on storage writes (free tier: 100k rows/day), it is NOT re-armed on every
-  // action: it's set when a room is created/voting starts, and when it fires it
-  // re-checks reality and re-arms for whatever is due next.
+  // One alarm drives the voting deadline and room cleanup. To stay light on
+  // storage writes (free tier: 100k rows/day), it is NOT re-armed on every
+  // action: it's set when a room is created/voting starts/the room empties, and
+  // when it fires it re-checks reality and re-arms for whatever is due next.
 
   async alarm() {
     if (!this.room) return;
     const now = Date.now();
-    const r = this.room.round;
+    const room = this.room;
+    const r = room.round;
 
-    if (this.room.phase === 'voting' && r?.voteEndsAt && now >= r.voteEndsAt - 250) {
+    this.prune();
+    // Sockets that died without closing never told us the room emptied.
+    const empty = this.connectedIds().size === 0;
+    const emptySince = empty ? room.emptySince ?? now : null;
+    let dirty = this.settle() || emptySince !== (room.emptySince ?? null);
+    room.emptySince = emptySince;
+
+    if (room.phase === 'voting' && r?.voteEndsAt && now >= r.voteEndsAt - 250) {
       this.finishVoting();
       await this.persist();
       this.broadcast();
-    } else if (now >= this.room.lastActive + IDLE_TTL_MS) {
-      if (this.ctx.getWebSockets().length === 0) {
-        this.room = null;
-        await this.ctx.storage.deleteAll();
-        return;
-      }
-      this.room.lastActive = now; // people still connected, just quiet
-      await this.persist();
+      dirty = false;
+    } else if ((empty && now >= emptySince + this.emptyTtl()) || now >= room.lastActive + IDLE_TTL_MS) {
+      await this.destroy();
+      return;
     }
-    await this.ctx.storage.setAlarm(this.nextDue());
+    if (dirty) await this.persist();
+    await this.ctx.storage.setAlarm(Math.max(this.nextDue(), now + 1000));
+  }
+
+  emptyTtl() {
+    return this.room.phase === 'lobby' ? EMPTY_LOBBY_MS : EMPTY_GAME_MS;
   }
 
   nextDue() {
-    const r = this.room.round;
-    if (this.room.phase === 'voting' && r?.voteEndsAt) return r.voteEndsAt;
-    return this.room.lastActive + IDLE_TTL_MS;
+    const room = this.room;
+    const r = room.round;
+    let due = room.lastActive + IDLE_TTL_MS;
+    if (room.emptySince != null) due = Math.min(due, room.emptySince + this.emptyTtl());
+    if (room.phase === 'voting' && r?.voteEndsAt) due = Math.min(due, r.voteEndsAt);
+    return due;
+  }
+
+  /** Delete the room and everything stored for it. */
+  async destroy() {
+    for (const ws of this.ctx.getWebSockets()) {
+      send(ws, { type: 'fatal', code: 'not_found', message: 'This room was closed because nobody was playing.' });
+      try {
+        ws.close(4404, 'closed');
+      } catch {
+        // already closed
+      }
+    }
+    this.room = null;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
   }
 
   async scheduleAlarm() {
@@ -212,9 +282,29 @@ export class GameRoom extends DurableObject {
       ws.close(4400, 'bad token');
       return;
     }
+    // Someone who left or was removed is told so instead of being quietly
+    // re-seated (or left staring at a frozen screen). A lobby kick sticks.
+    const gone = this.room.gone?.[token];
+    if (gone) {
+      const kicked = gone !== 'left';
+      send(ws, {
+        type: kicked ? 'kicked' : 'left',
+        banned: gone === 'banned',
+        message: kicked ? 'The host removed you from the room.' : 'You left the room.',
+      });
+      ws.close(4000, gone);
+      return;
+    }
+
     let me = this.room.players.find((p) => p.token === token);
 
-    if (!me) {
+    if (me) {
+      // Same seat; pick up a changed name unless someone else has it.
+      const cleaned = cleanName(name);
+      if (cleaned && cleaned !== me.name && !this.room.players.some((p) => p !== me && p.name.toLowerCase() === cleaned.toLowerCase())) {
+        me.name = cleaned;
+      }
+    } else {
       const fail = (code, message) => {
         send(ws, { type: 'join_error', code, message });
         ws.close(4403, code);
@@ -234,11 +324,12 @@ export class GameRoom extends DurableObject {
       }
       me = this.newPlayer(token, cleaned);
       this.room.players.push(me);
-      if (!this.player(this.room.hostId)) this.room.hostId = me.id;
     }
 
-    ws.serializeAttachment({ playerId: me.id });
+    me.onlineAt = Date.now();
+    ws.serializeAttachment({ playerId: me.id, at: Date.now() });
     this.room.lastActive = Date.now();
+    this.room.emptySince = null;
     await this.commit();
   }
 
@@ -248,11 +339,14 @@ export class GameRoom extends DurableObject {
     const phase = room.phase;
     room.lastActive = Date.now();
 
-    // Host actions. If the host has dropped, anyone still connected may act,
-    // so a room can never get stuck waiting on an absent host.
+    // Host actions. If the host has been gone for longer than the grace period,
+    // anyone still connected may act, so a room can never get stuck waiting on
+    // an absent host (but a brief drop doesn't cost them the controls).
     const requireControl = () => {
-      if (me.id !== room.hostId && this.isConnected(room.hostId)) {
-        throw new GameError('Only the host can do that.');
+      if (me.id !== room.hostId && !this.isAway(room.hostId)) {
+        throw new GameError(
+          this.isConnected(room.hostId) ? 'Only the host can do that.' : 'The host dropped. Give them a minute to reconnect.',
+        );
       }
     };
     const requirePhase = (...allowed) => {
@@ -263,7 +357,7 @@ export class GameRoom extends DurableObject {
       case 'settings': {
         requireControl();
         requirePhase('lobby', 'results');
-        room.settings = mergeSettings(room.settings, msg.settings ?? {});
+        room.settings = mergeSettings(room.settings, msg.settings && typeof msg.settings === 'object' ? msg.settings : {});
         break;
       }
 
@@ -323,7 +417,11 @@ export class GameRoom extends DurableObject {
         // Escape hatch when the caught chameleon has disconnected.
         requireControl();
         requirePhase('guess');
-        if (this.isConnected(r.chameleonId)) throw new GameError('The Chameleon is still choosing.');
+        if (!this.isAway(r.chameleonId)) {
+          throw new GameError(
+            this.isConnected(r.chameleonId) ? 'The Chameleon is still choosing.' : 'Give the Chameleon a minute to reconnect.',
+          );
+        }
         this.finishRound('caught', null);
         break;
       }
@@ -331,6 +429,7 @@ export class GameRoom extends DurableObject {
       case 'toLobby': {
         // Back to settings; from mid-round this cancels the round without scoring.
         requireControl();
+        requirePhase('clues', 'voting', 'guess', 'results');
         room.phase = 'lobby';
         room.round = null;
         break;
@@ -340,7 +439,8 @@ export class GameRoom extends DurableObject {
         requireControl();
         if (msg.playerId === me.id) throw new GameError("You can't kick yourself.");
         if (!this.player(msg.playerId)) return;
-        this.removePlayer(msg.playerId, 'kicked');
+        // Removed between rounds means not welcome back; removed mid-round just frees a stuck seat.
+        this.removePlayer(msg.playerId, IN_ROUND.has(phase) ? 'kicked' : 'banned');
         break;
       }
 
@@ -376,6 +476,8 @@ export class GameRoom extends DurableObject {
     const delta = scoreRound(outcome, r.chameleonId, ids);
     for (const p of this.room.players) p.score += delta[p.id] ?? 0;
     r.result = { outcome, delta, guess };
+    // So the results still read properly if someone leaves while they're up.
+    r.names = Object.fromEntries(this.room.players.map((p) => [p.id, p.name]));
     this.room.phase = 'results';
   }
 
@@ -384,11 +486,21 @@ export class GameRoom extends DurableObject {
     const gone = this.player(id);
     if (!gone) return;
     room.players = room.players.filter((p) => p.id !== id);
+    const kicked = why !== 'left';
+
+    // Remember the token, so a socket that reconnects later (it may have been
+    // offline just now) is told what happened rather than re-seated.
+    const goneTokens = Object.entries({ ...room.gone, [gone.token]: why });
+    room.gone = Object.fromEntries(goneTokens.slice(-MAX_GONE));
 
     // Tell every tab this player had open, then disconnect them.
     for (const ws of this.socketsFor(id)) {
-      send(ws, { type: why, message: why === 'kicked' ? 'The host removed you from the room.' : 'You left the room.' });
-      ws.serializeAttachment({ playerId: null });
+      send(ws, {
+        type: kicked ? 'kicked' : 'left',
+        banned: why === 'banned',
+        message: kicked ? 'The host removed you from the room.' : 'You left the room.',
+      });
+      ws.serializeAttachment({ playerId: null, at: Date.now() });
       try {
         ws.close(4000, why);
       } catch {
@@ -400,7 +512,7 @@ export class GameRoom extends DurableObject {
       this.room = null;
       return;
     }
-    if (room.hostId === id) room.hostId = room.players[0].id; // longest-seated player
+    this.ensureHost();
 
     const r = room.round;
     if (r && IN_ROUND.has(room.phase)) {
@@ -415,7 +527,7 @@ export class GameRoom extends DurableObject {
       for (const [voter, target] of Object.entries(r.votes)) if (target === id) delete r.votes[voter];
       if (room.phase === 'voting' && r.order.every((pid) => r.votes[pid])) this.finishVoting();
     }
-    this.notice(`${gone.name} ${why === 'kicked' ? 'was removed' : 'left'}.`);
+    this.notice(`${gone.name} ${kicked ? 'was removed' : 'left'}.`);
   }
 
   // ------------------------------------------------------------ Helpers ----
@@ -432,22 +544,83 @@ export class GameRoom extends DurableObject {
     return (this.room.phase === 'lobby' || this.room.phase === 'results') && this.room.players.length < MAX_PLAYERS;
   }
 
+  /** The host must always be someone in the room: the first connected player, else the longest-seated. */
+  ensureHost() {
+    const room = this.room;
+    if (!room || room.players.length === 0 || this.player(room.hostId)) return;
+    const connected = this.connectedIds();
+    room.hostId = (room.players.find((p) => connected.has(p.id)) ?? room.players[0]).id;
+  }
+
   socketsFor(playerId) {
     return this.ctx.getWebSockets().filter((ws) => ws.deserializeAttachment()?.playerId === playerId);
   }
 
+  /** When a socket last pinged (answered automatically, even while hibernating) or said hello. */
+  heard(ws) {
+    const pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
+    return Math.max(pinged, ws.deserializeAttachment()?.at ?? 0);
+  }
+
+  /** Close sockets that never said who they are or have gone silent. */
+  prune() {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      const id = ws.deserializeAttachment()?.playerId;
+      const heard = this.heard(ws);
+      if (heard > now - (id ? STALE_MS : HELLO_MS)) continue;
+      const p = this.player(id);
+      if (p) p.offlineAt = Math.max(p.offlineAt ?? 0, heard);
+      try {
+        ws.close(4001, 'stale'); // a client that is in fact alive just reconnects
+      } catch {
+        // already closed
+      }
+    }
+  }
+
   connectedIds(exclude) {
     const ids = new Set();
+    const cutoff = Date.now() - STALE_MS;
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === exclude || ws.readyState !== 1 /* OPEN */) continue;
       const id = ws.deserializeAttachment()?.playerId;
-      if (id) ids.add(id);
+      if (id && this.heard(ws) > cutoff) ids.add(id);
     }
     return ids;
   }
 
   isConnected(playerId) {
     return this.connectedIds().has(playerId);
+  }
+
+  /**
+   * Make sure every offline player has a drop time on record. Normally
+   * afterDisconnect() does it, but a socket can vanish without its close
+   * handler having run (yet, or at all: e.g. a deploy), and the grace period
+   * must still start counting.
+   */
+  settle(connected = this.connectedIds()) {
+    let dirty = false;
+    for (const p of this.room.players) {
+      if (connected.has(p.id) || (p.offlineAt ?? 0) >= (p.onlineAt ?? 0) || this.socketsFor(p.id).length > 0) continue;
+      p.offlineAt = Date.now();
+      dirty = true;
+    }
+    return dirty;
+  }
+
+  /** When an offline player was last known to be here (0 if unknown, e.g. older stored rooms). */
+  lastSeen(playerId) {
+    let seen = this.player(playerId)?.offlineAt ?? 0;
+    for (const ws of this.socketsFor(playerId)) seen = Math.max(seen, this.heard(ws));
+    return seen;
+  }
+
+  /** Offline for long enough that the others needn't wait for them. */
+  isAway(playerId) {
+    if (!this.player(playerId)) return true;
+    return !this.isConnected(playerId) && this.lastSeen(playerId) <= Date.now() - OFFLINE_GRACE_MS;
   }
 
   notice(message) {
@@ -461,6 +634,7 @@ export class GameRoom extends DurableObject {
 
   /** Save, re-arm alarms, and push fresh state to everyone. */
   async commit() {
+    this.ensureHost();
     await this.persist();
     await this.scheduleAlarm();
     this.broadcast();
@@ -471,6 +645,7 @@ export class GameRoom extends DurableObject {
     this.pendingNotices = [];
     if (!this.room) return;
     const connected = this.connectedIds(exclude);
+    this.settle(connected);
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === exclude) continue;
       const me = this.player(ws.deserializeAttachment()?.playerId);
@@ -514,6 +689,7 @@ export class GameRoom extends DurableObject {
         votes: done ? r.votes : null,
         secret: done ? { row: r.row, col: r.col, word: secretWord(r) } : null,
         result: done ? r.result : null,
+        names: done ? r.names ?? null : null,
       };
     }
 
@@ -530,6 +706,8 @@ export class GameRoom extends DurableObject {
         name: p.name,
         score: p.score,
         connected: connected.has(p.id),
+        // When they dropped (server clock); others may act for them OFFLINE_GRACE_MS later.
+        offlineAt: connected.has(p.id) ? null : this.lastSeen(p.id),
       })),
       round,
     };
