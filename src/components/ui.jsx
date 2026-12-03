@@ -100,7 +100,7 @@ export function CenterMessage({ title, children, actions }) {
   return (
     <Screen className="screen--center">
       <div className="panel center-message">
-        <img src="/chameleon.png" alt="" className="center-logo" />
+        <img src="/chameleon-sticker.png" alt="" className="center-logo" />
         <h1>{title}</h1>
         {children && <div className="muted">{children}</div>}
         {actions && <div className="stack">{actions}</div>}

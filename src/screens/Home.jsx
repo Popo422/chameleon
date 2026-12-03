@@ -19,7 +19,7 @@ export default function Home() {
       </div>
 
       <header className="hero">
-        <img src="/chameleon.png" alt="" className="hero-logo" />
+        <img src="/chameleon-sticker.png" alt="" className="hero-logo" />
         <h1>Chameleon</h1>
         <p className="muted">Everyone knows the secret word except one player. Find the Chameleon.</p>
       </header>

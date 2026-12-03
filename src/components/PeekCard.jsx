@@ -92,21 +92,12 @@ export default function PeekCard({ card, category, onPeek, hint = 'Hold the cham
       }}
     >
       <div className="peek-cover" aria-hidden={revealed}>
-        <div className="peek-badge">
+        <div className="peek-badge" style={{ '--hold': holding ? `${HOLD_MS}ms` : '0ms' }}>
           <svg className="peek-ring" viewBox="0 0 100 100" aria-hidden="true">
-            <rect className="peek-ring-track" x="3" y="3" width="94" height="94" rx="27" pathLength="100" />
-            <rect
-              className="peek-ring-fill"
-              x="3"
-              y="3"
-              width="94"
-              height="94"
-              rx="27"
-              pathLength="100"
-              style={{ transitionDuration: holding ? `${HOLD_MS}ms` : '0ms' }}
-            />
+            <circle className="peek-ring-track" cx="50" cy="50" r="47" />
+            <circle className="peek-ring-fill" cx="50" cy="50" r="47" pathLength="100" />
           </svg>
-          <img src="/chameleon.png" alt="" draggable="false" />
+          <img src="/chameleon-sticker.png" alt="" draggable="false" />
         </div>
         <div className="peek-copy">
           <strong>{card ? hint : "You're not in this round"}</strong>
