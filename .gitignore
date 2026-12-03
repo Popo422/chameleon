@@ -34,3 +34,7 @@ dist-ssr
 /blob-report/
 /playwright/.cache/
 /e2e/__shots__/
+
+# Cloudflare / Wrangler local state
+.wrangler/
+.dev.vars*

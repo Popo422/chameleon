@@ -1,76 +1,35 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
-import { AuthProvider } from './context/AuthContext';
-import { GameProvider, useGame } from './context/GameContext';
+import Home from './screens/Home';
+import LocalGame from './screens/local/LocalGame';
+import OnlineHome from './screens/online/OnlineHome';
+import Room from './screens/online/Room';
 
-// Mode Selection
-import ModeSelect from './components/ModeSelect';
-
-// Local Game (Original)
-import LocalGame from './components/LocalGame';
-
-// Online Game Screens
-import HomeScreen from './components/screens/HomeScreen';
-import LobbyScreen from './components/screens/LobbyScreen';
-import GameScreen from './components/screens/GameScreen';
-import VotingScreen from './components/screens/VotingScreen';
-import ResultsScreen from './components/screens/ResultsScreen';
-import JoinHandler from './components/JoinHandler';
-import KickedModal from './components/KickedModal';
-
-// Wrapper to show kicked modal
-const KickedModalWrapper = () => {
-  const { wasKicked, dismissKicked } = useGame();
-  return <KickedModal isOpen={wasKicked} onClose={dismissKicked} />;
-};
-
-function App() {
+export default function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <GameProvider>
-          <div className="app-container">
-            <Routes>
-              {/* Mode Selection */}
-              <Route path="/" element={<ModeSelect />} />
-
-              {/* Local Game (Pass-the-Phone) */}
-              <Route path="/local" element={<LocalGame />} />
-
-              {/* Online Game - Create/Join */}
-              <Route path="/online" element={<HomeScreen />} />
-
-              {/* Direct room link - redirects to lobby or shows join modal */}
-              <Route path="/room/:code" element={<JoinHandler />} />
-
-              {/* Join with pre-filled code */}
-              <Route path="/join/:code" element={<JoinHandler />} />
-
-              {/* Online Game flow routes */}
-              <Route path="/room/:code/lobby" element={<LobbyScreen />} />
-              <Route path="/room/:code/game" element={<GameScreen />} />
-              <Route path="/room/:code/vote" element={<VotingScreen />} />
-              <Route path="/room/:code/results" element={<ResultsScreen />} />
-
-              {/* Fallback */}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </div>
-          <KickedModalWrapper />
-          <Toaster
-            position="top-center"
-            toastOptions={{
-              duration: 2000,
-              style: {
-                background: '#333',
-                color: '#fff',
-              },
-            }}
-          />
-        </GameProvider>
-      </AuthProvider>
+      <Routes>
+        <Route path="/" element={<Home />} />
+        <Route path="/local" element={<LocalGame />} />
+        <Route path="/online" element={<OnlineHome />} />
+        <Route path="/room/:code" element={<Room />} />
+        {/* Old links: /join/CODE and /room/CODE/lobby etc. */}
+        <Route path="/join/:code" element={<LegacyRoomRedirect />} />
+        <Route path="/room/:code/*" element={<LegacyRoomRedirect />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+      <Toaster
+        position="top-center"
+        toastOptions={{
+          duration: 2500,
+          className: 'toast',
+        }}
+      />
     </BrowserRouter>
   );
 }
 
-export default App;
+function LegacyRoomRedirect() {
+  const code = window.location.pathname.split('/')[2] ?? '';
+  return <Navigate to={`/room/${code}`} replace />;
+}
