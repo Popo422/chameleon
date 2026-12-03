@@ -50,9 +50,10 @@ export function Scoreboard({ players, delta = {}, youId }) {
  * End-of-round reveal: what happened, who the chameleon was, the word, the
  * guess and (online) who voted for whom.
  */
-export function RoundSummary({ outcome, chameleon, secret, guess, tally, votes, players, youId }) {
+export function RoundSummary({ outcome, chameleon, secret, guess, tally, votes, players, youId, names }) {
   const byId = Object.fromEntries(players.map((p) => [p.id, p]));
-  const name = (id) => byId[id]?.name ?? 'Someone who left';
+  // `names` (online) remembers players who left after the round ended.
+  const name = (id) => byId[id]?.name ?? names?.[id] ?? 'Someone who left';
   const youWereChameleon = chameleon?.id === youId;
 
   let title;
@@ -71,7 +72,7 @@ export function RoundSummary({ outcome, chameleon, secret, guess, tally, votes, 
     detail = guess ? `They guessed “${guess.word}”, which is wrong. Everyone else +2.` : 'No guess was made. Everyone else +2.';
   }
 
-  const voteEntries = votes ? Object.entries(votes).filter(([voter]) => byId[voter]) : [];
+  const voteEntries = votes ? Object.entries(votes).filter(([voter]) => byId[voter] || names?.[voter]) : [];
 
   return (
     <div className="summary">

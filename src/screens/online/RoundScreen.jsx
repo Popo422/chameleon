@@ -182,7 +182,7 @@ function VotingPanel({ state, send, canControl, clockOffset }) {
   );
 }
 
-function GuessPanel({ state, send, canControl, pick }) {
+function GuessPanel({ state, send, canControl, isAway, pick }) {
   const { round } = state;
   const chameleon = state.players.find((p) => p.id === round.chameleonId);
   const mine = round.chameleonId === state.you;
@@ -218,7 +218,7 @@ function GuessPanel({ state, send, canControl, pick }) {
           <p className="waiting">
             <span className="dots" aria-hidden="true" /> Waiting for their guess
           </p>
-          {canControl && chameleon && !chameleon.connected && (
+          {canControl && chameleon && isAway(chameleon) && (
             <button type="button" className="btn btn--secondary btn--block" onClick={() => send('skipGuess')}>
               They’re offline. Skip their guess.
             </button>
@@ -232,7 +232,9 @@ function GuessPanel({ state, send, canControl, pick }) {
 function ResultsPanel({ state, send, host, canControl }) {
   const { round } = state;
   const result = round.result;
-  const chameleon = state.players.find((p) => p.id === round.chameleonId) ?? null;
+  const leftName = round.names?.[round.chameleonId]; // the Chameleon may have left since
+  const chameleon =
+    state.players.find((p) => p.id === round.chameleonId) ?? (leftName ? { id: round.chameleonId, name: leftName } : null);
   const celebrated = useRef(false);
 
   useEffect(() => {
@@ -260,6 +262,7 @@ function ResultsPanel({ state, send, host, canControl }) {
           votes={round.votes}
           players={state.players}
           youId={state.you}
+          names={round.names}
         />
       </section>
       <section className="panel">

@@ -5,6 +5,9 @@ import topicsData from './topics.json' with { type: 'json' };
 export const MIN_PLAYERS = 3;
 export const MAX_PLAYERS = 8;
 export const NAME_MAX = 20;
+// A player who drops gets this long to come back before others may act for
+// them (use the host controls, skip their guess).
+export const OFFLINE_GRACE_MS = 60_000;
 export const COLS = ['A', 'B', 'C', 'D'];
 export const LANGS = ['en', 'fil'];
 export const VOTE_SECONDS = [0, 30, 60, 90, 120]; // 0 = no timer

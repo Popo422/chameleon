@@ -29,6 +29,15 @@ export function roomInfo(code) {
   return request(`/api/rooms/${code}`);
 }
 
+/** Leave the room over HTTP, so it works (or visibly fails) even when the socket is down. */
+export function leaveRoom(code, token) {
+  return request(`/api/rooms/${code}/leave`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+}
+
 export function socketUrl(code) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${location.host}/api/rooms/${code}/ws`;

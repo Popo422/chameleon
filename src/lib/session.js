@@ -36,6 +36,11 @@ export function clearSession(code) {
   if (localStorage.getItem(LAST_ROOM_KEY) === code) localStorage.removeItem(LAST_ROOM_KEY);
 }
 
+/** Stop offering this room on the home screen, but keep the token (a removed player stays removed). */
+export function forgetLastRoom(code) {
+  if (localStorage.getItem(LAST_ROOM_KEY) === code) localStorage.removeItem(LAST_ROOM_KEY);
+}
+
 export const getLastName = () => localStorage.getItem(NAME_KEY) ?? '';
 export const getLastRoom = () => {
   const code = localStorage.getItem(LAST_ROOM_KEY);
