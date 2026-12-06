@@ -53,6 +53,11 @@ export default function LocalGame() {
     localStorage.setItem(STORE, JSON.stringify(game));
   }, [game]);
 
+  // New step or next player: start at the top of the screen.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [game.step, game.passIndex]);
+
   useEffect(() => {
     setMusicWanted(game.step !== 'setup');
     return () => setMusicWanted(false);
@@ -317,16 +322,6 @@ function CluesStep({ round, topic, players, onVote }) {
           <h2>{starter?.name} goes first</h2>
           <p className="muted">Each player says one word linked to the secret word, in this order. The Chameleon has to bluff.</p>
           <ClueOrder order={round.order} players={players} />
-          <button
-            type="button"
-            className="btn btn--primary btn--lg btn--block"
-            onClick={() => {
-              sfx.click();
-              onVote();
-            }}
-          >
-            <Vote size={20} /> Everyone’s done, vote
-          </button>
         </section>
 
         <section className="panel">
@@ -338,7 +333,7 @@ function CluesStep({ round, topic, players, onVote }) {
               <p className="muted">
                 Hand the phone to <strong>{checker.name}</strong>.
               </p>
-              <PeekCard card={cardFor(round, checker.id)} category={topic.category} />
+              <PeekCard card={cardFor(round, checker.id)} category={topic.category} compact />
               <button type="button" className="btn btn--secondary btn--block" onClick={() => setChecking(null)}>
                 Done
               </button>
@@ -356,6 +351,19 @@ function CluesStep({ round, topic, players, onVote }) {
             </div>
           )}
         </section>
+
+        <div className="action-bar">
+          <button
+            type="button"
+            className="btn btn--primary btn--lg btn--block"
+            onClick={() => {
+              sfx.click();
+              onVote();
+            }}
+          >
+            <Vote size={20} /> Everyone’s done, vote
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -416,10 +424,7 @@ function GuessStep({ topic, chameleon, onGuess }) {
             type="button"
             className="btn btn--primary btn--lg btn--block"
             disabled={!pick}
-            onClick={() => {
-              const word = topic.words[pick.row][pick.col];
-              if (window.confirm(`Lock in “${word}”?`)) onGuess(pick.row, pick.col);
-            }}
+            onClick={() => onGuess(pick.row, pick.col)}
           >
             {pick ? `Lock in “${topic.words[pick.row][pick.col]}”` : 'Pick a word on the board'}
           </button>
@@ -463,15 +468,16 @@ function ResultsStep({ round, topic, players, onNext, onSetup }) {
             <h2>Scores</h2>
           </div>
           <Scoreboard players={players} delta={result.delta} />
-          <div className="stack">
-            <button type="button" className="btn btn--primary btn--lg btn--block" onClick={onNext}>
-              <Play size={20} /> Next round
-            </button>
-            <button type="button" className="btn btn--ghost btn--block" onClick={onSetup}>
-              <Settings size={18} /> Players &amp; settings
-            </button>
-          </div>
+          <button type="button" className="btn btn--ghost btn--block" onClick={onSetup}>
+            <Settings size={18} /> Players &amp; settings
+          </button>
         </section>
+
+        <div className="action-bar">
+          <button type="button" className="btn btn--primary btn--lg btn--block" onClick={onNext}>
+            <Play size={20} /> Next round
+          </button>
+        </div>
       </div>
     </div>
   );

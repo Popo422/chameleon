@@ -66,10 +66,13 @@ export function RoundSummary({ outcome, chameleon, secret, guess, tally, votes, 
     detail += ' Chameleon +2.';
   } else if (outcome === 'guessed') {
     title = 'Caught, but guessed the word';
-    detail = 'The Chameleon was caught but guessed the secret word. Chameleon +1.';
+    detail = youWereChameleon
+      ? 'You were caught but guessed the secret word. +1 for you.'
+      : 'The Chameleon was caught but guessed the secret word. Chameleon +1.';
   } else {
     title = 'Chameleon caught';
-    detail = guess ? `They guessed “${guess.word}”, which is wrong. Everyone else +2.` : 'No guess was made. Everyone else +2.';
+    const who = youWereChameleon ? 'You' : 'They';
+    detail = guess ? `${who} guessed “${guess.word}”, which is wrong. Everyone else +2.` : 'No guess was made. Everyone else +2.';
   }
 
   const voteEntries = votes ? Object.entries(votes).filter(([voter]) => byId[voter] || names?.[voter]) : [];

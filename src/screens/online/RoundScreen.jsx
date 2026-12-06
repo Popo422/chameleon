@@ -33,9 +33,10 @@ export default function RoundScreen(props) {
     </div>
   );
 
-  const card = phase !== 'results' && (
+  // Once the Chameleon is caught (guess) or the round is over, the card has nothing left to hide.
+  const card = (phase === 'clues' || phase === 'voting') && (
     <div className="panel panel--card">
-      <PeekCard card={round.card} category={round.category} />
+      <PeekCard card={round.card} category={round.category} compact />
     </div>
   );
 
@@ -44,6 +45,36 @@ export default function RoundScreen(props) {
   else if (phase === 'voting') panel = <VotingPanel {...props} />;
   else if (phase === 'guess') panel = <GuessPanel {...props} pick={guessPick} />;
   else panel = <ResultsPanel {...props} />;
+
+  // The host's next step, pinned to the bottom of the screen so it's never a scroll away.
+  let cta = null;
+  if (props.canControl && phase === 'clues') {
+    cta = (
+      <button
+        type="button"
+        className="btn btn--primary btn--lg btn--block"
+        onClick={() => {
+          sfx.click();
+          props.send('startVoting');
+        }}
+      >
+        <Vote size={20} /> Everyone’s done, vote
+      </button>
+    );
+  } else if (props.canControl && phase === 'results') {
+    cta = (
+      <button
+        type="button"
+        className="btn btn--primary btn--lg btn--block"
+        onClick={() => {
+          sfx.success();
+          props.send('start');
+        }}
+      >
+        <Play size={20} /> Next round
+      </button>
+    );
+  }
 
   // Mobile order puts the thing you need to act on first; wide screens use a 2-column grid.
   const actionFirst = phase === 'voting' || phase === 'results' || iAmGuessing;
@@ -65,6 +96,7 @@ export default function RoundScreen(props) {
         <div className={`round-side ${actionFirst ? 'action-first' : ''}`}>
           {card}
           {panel}
+          {cta && <div className="action-bar">{cta}</div>}
         </div>
       </div>
     </Screen>
@@ -81,25 +113,13 @@ function CluesPanel({ state, send, host, canControl }) {
       <p className="muted">Each player says one word linked to the secret word, in this order. The Chameleon has to bluff.</p>
       <ClueOrder order={round.order} players={state.players} youId={state.you} />
       {canControl ? (
-        <div className="stack">
-          <button
-            type="button"
-            className="btn btn--primary btn--lg btn--block"
-            onClick={() => {
-              sfx.click();
-              send('startVoting');
-            }}
-          >
-            <Vote size={20} /> Everyone’s done, vote
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost btn--sm"
-            onClick={() => window.confirm('Cancel this round and go back to the lobby? No points are scored.') && send('toLobby')}
-          >
-            Cancel round
-          </button>
-        </div>
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          onClick={() => window.confirm('Cancel this round and go back to the lobby? No points are scored.') && send('toLobby')}
+        >
+          Cancel round
+        </button>
       ) : (
         <p className="waiting">
           <span className="dots" aria-hidden="true" /> {host?.name ?? 'The host'} starts the vote when clues are done
@@ -205,9 +225,7 @@ function GuessPanel({ state, send, canControl, isAway, pick }) {
             type="button"
             className="btn btn--primary btn--lg btn--block"
             disabled={!pick}
-            onClick={() => {
-              if (window.confirm(`Lock in “${pick.word}”?`)) send('guess', { row: pick.row, col: pick.col });
-            }}
+            onClick={() => send('guess', { row: pick.row, col: pick.col })}
           >
             {pick ? `Lock in “${pick.word}”` : 'Pick a word on the board'}
           </button>
@@ -271,21 +289,9 @@ function ResultsPanel({ state, send, host, canControl }) {
         </div>
         <Scoreboard players={state.players} delta={result.delta} youId={state.you} />
         {canControl ? (
-          <div className="stack">
-            <button
-              type="button"
-              className="btn btn--primary btn--lg btn--block"
-              onClick={() => {
-                sfx.success();
-                send('start');
-              }}
-            >
-              <Play size={20} /> Next round
-            </button>
-            <button type="button" className="btn btn--ghost btn--block" onClick={() => send('toLobby')}>
-              <Settings size={18} /> Change settings
-            </button>
-          </div>
+          <button type="button" className="btn btn--ghost btn--block" onClick={() => send('toLobby')}>
+            <Settings size={18} /> Change settings
+          </button>
         ) : (
           <p className="waiting">
             <span className="dots" aria-hidden="true" /> Waiting for {host?.name ?? 'the host'} to deal the next round

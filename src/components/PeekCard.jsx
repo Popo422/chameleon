@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { cellLabel } from '../../shared/game.js';
 
 const HOLD_MS = 450;
+// Wait a moment before showing the hold animation, so a finger that is just
+// scrolling past the card doesn't make the ring flicker.
+const ARM_MS = 90;
+// Moving further than this before the card opens counts as a scroll, not a hold.
+const MOVE_SLOP = 10;
 
 /**
  * Your secret card, hidden until you press and hold the chameleon.
@@ -13,36 +18,67 @@ const HOLD_MS = 450;
  *    layout. Only the words differ.
  *  - The secret text isn't in the DOM at all until you're holding.
  *  - No sound or vibration on reveal.
+ *
+ * Touch: a swipe that starts on the card still scrolls the page (touch-action:
+ * pan-y). Only a finger held still opens the card, and once it is open the
+ * page is locked so a small drift doesn't scroll it away.
+ *
+ * compact: a short horizontal strip for round screens, where the board and
+ * the clue list need the room.
  */
-export default function PeekCard({ card, category, onPeek, hint = 'Hold the chameleon to see your card' }) {
+export default function PeekCard({ card, category, onPeek, compact = false, hint = 'Hold the chameleon to see your card' }) {
   const [holding, setHolding] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const timer = useRef(null);
+  const node = useRef(null);
+  const armTimer = useRef(null);
+  const revealTimer = useRef(null);
+  const origin = useRef(null);
+  const revealedRef = useRef(false);
   const onPeekRef = useRef(onPeek);
   useEffect(() => {
     onPeekRef.current = onPeek;
   }, [onPeek]);
 
   const release = () => {
-    clearTimeout(timer.current);
+    clearTimeout(armTimer.current);
+    clearTimeout(revealTimer.current);
+    origin.current = null;
+    revealedRef.current = false;
     setHolding(false);
     setRevealed(false);
   };
 
-  const press = () => {
+  const press = (x = null, y = null) => {
     if (!card) return;
-    clearTimeout(timer.current);
-    setHolding(true);
-    timer.current = setTimeout(() => {
+    clearTimeout(armTimer.current);
+    clearTimeout(revealTimer.current);
+    origin.current = x === null ? null : { x, y };
+    armTimer.current = setTimeout(() => setHolding(true), ARM_MS);
+    revealTimer.current = setTimeout(() => {
+      revealedRef.current = true;
+      setHolding(true);
       setRevealed(true);
       onPeekRef.current?.();
     }, HOLD_MS);
   };
 
+  // React registers touchmove as passive, so lock scrolling with a native listener.
+  useEffect(() => {
+    const el = node.current;
+    if (!el) return undefined;
+    const onTouchMove = (e) => {
+      if (revealedRef.current && e.cancelable) e.preventDefault();
+    };
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => el.removeEventListener('touchmove', onTouchMove);
+  }, []);
+
   // Hide again if the app is backgrounded mid-hold.
   useEffect(() => {
     const hide = () => {
-      clearTimeout(timer.current);
+      clearTimeout(armTimer.current);
+      clearTimeout(revealTimer.current);
+      revealedRef.current = false;
       setHolding(false);
       setRevealed(false);
     };
@@ -51,7 +87,8 @@ export default function PeekCard({ card, category, onPeek, hint = 'Hold the cham
     return () => {
       window.removeEventListener('blur', hide);
       document.removeEventListener('visibilitychange', hide);
-      clearTimeout(timer.current);
+      clearTimeout(armTimer.current);
+      clearTimeout(revealTimer.current);
     };
   }, []);
 
@@ -66,16 +103,24 @@ export default function PeekCard({ card, category, onPeek, hint = 'Hold the cham
     }
   }
 
+  const ringMs = HOLD_MS - ARM_MS;
+
   return (
     <div
-      className={`peek ${holding ? 'is-holding' : ''} ${revealed ? 'is-revealed' : ''} ${card ? '' : 'is-disabled'}`}
+      ref={node}
+      className={`peek ${compact ? 'peek--compact' : ''} ${holding ? 'is-holding' : ''} ${revealed ? 'is-revealed' : ''} ${card ? '' : 'is-disabled'}`}
       role="button"
       tabIndex={card ? 0 : -1}
       aria-label={card ? 'Hold to see your card' : 'You are not in this round'}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        press();
+        press(e.clientX, e.clientY);
+      }}
+      onPointerMove={(e) => {
+        const o = origin.current;
+        if (!o || revealedRef.current) return;
+        if (Math.hypot(e.clientX - o.x, e.clientY - o.y) > MOVE_SLOP) release();
       }}
       onPointerUp={release}
       onPointerCancel={release}
@@ -92,7 +137,7 @@ export default function PeekCard({ card, category, onPeek, hint = 'Hold the cham
       }}
     >
       <div className="peek-cover" aria-hidden={revealed}>
-        <div className="peek-badge" style={{ '--hold': holding ? `${HOLD_MS}ms` : '0ms' }}>
+        <div className="peek-badge" style={{ '--hold': holding ? `${ringMs}ms` : '0ms' }}>
           <svg className="peek-ring" viewBox="0 0 100 100" aria-hidden="true">
             <circle className="peek-ring-track" cx="50" cy="50" r="47" />
             <circle className="peek-ring-fill" cx="50" cy="50" r="47" pathLength="100" />

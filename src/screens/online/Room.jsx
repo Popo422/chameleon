@@ -82,6 +82,12 @@ function ConnectedRoom({ code, session, onJoinRejected }) {
     return () => setMusicWanted(false);
   }, []);
 
+  // Each phase puts what you need at the top, so start it scrolled to the top.
+  const phaseKey = state ? `${state.phase}:${state.round?.no ?? 0}` : null;
+  useEffect(() => {
+    if (phaseKey) window.scrollTo(0, 0);
+  }, [phaseKey]);
+
   useEffect(() => {
     if (!ended) return;
     if (ended.type === 'join_error') onJoinRejected(ended.message);

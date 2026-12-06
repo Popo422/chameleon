@@ -349,8 +349,10 @@ button {
     transform 0.12s ease;
 }
 
-.icon-btn:hover:not(:disabled) {
-  border-color: var(--brand);
+@media (hover: hover) {
+  .icon-btn:hover:not(:disabled) {
+    border-color: var(--brand);
+  }
 }
 
 .icon-btn:active:not(:disabled) {
@@ -387,8 +389,10 @@ button {
   font-weight: 650;
 }
 
-.chip:hover {
-  border-color: var(--brand);
+@media (hover: hover) {
+  .chip:hover {
+    border-color: var(--brand);
+  }
 }
 
 /* ------------------------------------------------------------- Forms --- */
@@ -713,8 +717,10 @@ select.input {
   border-color: var(--border-strong);
 }
 
-.cell--button:hover {
-  border-color: var(--brand);
+@media (hover: hover) {
+  .cell--button:hover {
+    border-color: var(--brand);
+  }
 }
 
 .cell--button:active {
@@ -751,8 +757,9 @@ select.input {
   border: 1px solid var(--border-strong);
   overflow: hidden;
   cursor: pointer;
-  /* Holding must not scroll, select text or open the long-press menu. */
-  touch-action: none;
+  /* Vertical swipes still scroll the page; PeekCard locks scrolling only once
+     the card is open. Holding must not select text or open the long-press menu. */
+  touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -900,6 +907,37 @@ select.input {
   }
 }
 
+/* Compact: a short strip for round screens. Same look for every role. */
+.peek.peek--compact {
+  min-height: 116px;
+}
+
+.peek--compact .peek-cover {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 12px 16px;
+  text-align: left;
+}
+
+.peek--compact .peek-badge {
+  width: 88px;
+  flex: none;
+}
+
+.peek--compact .peek-face {
+  gap: 4px;
+  padding: 10px 16px;
+}
+
+.peek--compact .peek-main {
+  font-size: clamp(1.4rem, 6.4vw, 2rem);
+}
+
+.peek--compact .peek-sub {
+  font-size: 0.88rem;
+}
+
 /* --------------------------------------------------------------- Home -- */
 
 .home {
@@ -992,9 +1030,12 @@ select.input {
     transform 0.15s ease;
 }
 
-.mode-card:hover {
-  border-color: var(--accent);
-  transform: translateY(-2px);
+/* Touch screens keep :hover after a tap, so only style it where a pointer can hover. */
+@media (hover: hover) {
+  .mode-card:hover {
+    border-color: var(--accent);
+    transform: translateY(-2px);
+  }
 }
 
 .mode-card:active {
@@ -1169,12 +1210,17 @@ select.input {
   order: 3;
 }
 
+/* Your card comes first: it's the first thing you check, and the board sits right under it. */
 .round-side > .panel--card {
-  order: 2;
+  order: 1;
 }
 
 .round-side.action-first > .phase-panel {
-  order: 1;
+  order: 0;
+}
+
+.round-side > .action-bar {
+  order: 9;
 }
 
 .panel--board {
@@ -1224,6 +1270,10 @@ select.input {
   }
   .round-side.action-first > .phase-panel {
     order: 0;
+  }
+  .round-side > .action-bar {
+    order: 9;
+    padding-top: 0;
   }
 }
 
@@ -1325,8 +1375,10 @@ select.input {
     transform 0.12s ease;
 }
 
-.vote-option:hover:not(:disabled) {
-  border-color: var(--brand);
+@media (hover: hover) {
+  .vote-option:hover:not(:disabled) {
+    border-color: var(--brand);
+  }
 }
 
 .vote-option:active:not(:disabled) {
